@@ -13,6 +13,7 @@ from aiogram.fsm.context import FSMContext
 
 import logging, asyncio
 from datetime import datetime
+from typing import Optional
 from zoneinfo import ZoneInfo
 import pymorphy3
 import aiohttp
@@ -31,6 +32,39 @@ bot = Bot(
 dp = Dispatcher()
 router = Router()
 
+INTERFACE = {
+    "ru": {
+        "denied": "Недостаточно прав для доступа к боту 😇 \n\n"
+                  "<blockquote>Разработчик: @beaitch</blockquote>",
+        "version": "🤖 Я работаю на версии <b>{version}</b>",
+        "countdown": "До нового года:",
+        "units": ("день", "час", "минута", "секунда"),
+        "refresh": "Обновить",
+        "inline_title": "🎄 Сколько осталось до нового года?",
+        "inline_description": "Нажми сюда, чтобы узнать",
+        "refreshed": "Время обновлено!",
+        "refresh_failed": "Не удалось обновить время.",
+    },
+    "en": {
+        "denied": "You don't have permission to access this bot 😇\n\n"
+                  "<blockquote>Developer: @beaitch</blockquote>",
+        "version": "🤖 I'm running version <b>{version}</b>",
+        "countdown": "Time until New Year:",
+        "units": ("day", "hour", "minute", "second"),
+        "refresh": "Refresh",
+        "inline_title": "🎄 How long until New Year?",
+        "inline_description": "Tap to find out",
+        "refreshed": "Countdown updated!",
+        "refresh_failed": "Couldn't update the countdown.",
+    },
+}
+
+
+def get_language(user: Optional[types.User]) -> str:
+    code = user.language_code if user else None
+    primary = (code or "").lower().split("-", 1)[0]
+    return "ru" if primary == "ru" else "en"
+
 
 @dp.message(Command("---"))
 async def plug(message: types.Message):
@@ -38,17 +72,18 @@ async def plug(message: types.Message):
     username = message.chat.username
 
     if chat_id not in ADMIN_IDS:
-        await message.answer("Недостаточно прав для доступа к боту 😇 \n\n" "<blockquote>Разработчик: @beaitch</blockquote>")
+        await message.answer(INTERFACE[get_language(message.from_user)]["denied"])
         await bot.send_message(chat_id = MY_ID, text = f"@{username} <code>{chat_id}</code> пытался получить доступ к боту\n" "#новый")
         return
 
 
 morph = pymorphy3.MorphAnalyzer()
 
-def format_time(number, word_str):
-    
-    word = morph.parse(word_str)[0]
-    agreed = word.make_agree_with_number(number).word
+def format_time(number, unit, language):
+    if language == "ru":
+        agreed = morph.parse(unit)[0].make_agree_with_number(number).word
+    else:
+        agreed = unit if number == 1 else f"{unit}s"
     return f"{number} {agreed}"
 
 def get_time_to_new_yearr():
@@ -74,26 +109,26 @@ def get_time_to_new_yearr():
 
 PREMIUM_TREE_EMOJI_ID = "4958563601775330153"
 
-def get_update_keyboard():
+def get_update_keyboard(language):
     kb = InlineKeyboardBuilder()
-    kb.button(text="Обновить", callback_data="update_time")
+    kb.button(text=INTERFACE[language]["refresh"], callback_data=f"update_time:{language}")
     return kb.as_markup()
 
-def get_new_year_text():
-    d, h, m, s = get_time_to_new_yearr()
-
-    text = (
-        f'<tg-emoji emoji-id="{PREMIUM_TREE_EMOJI_ID}">🎄</tg-emoji> До нового года: \n'
-        f"<blockquote><b>{format_time(d, 'день')} {format_time(h, 'час')} {format_time(m, 'минута')} {format_time(s, 'секунда')}</b></blockquote>"
+def get_new_year_text(language):
+    interface = INTERFACE[language]
+    countdown = " ".join(
+        format_time(number, unit, language)
+        for number, unit in zip(get_time_to_new_yearr(), interface["units"])
     )
-    return text
+    return (
+        f'<tg-emoji emoji-id="{PREMIUM_TREE_EMOJI_ID}">🎄</tg-emoji> {interface["countdown"]} \n'
+        f"<blockquote><b>{countdown}</b></blockquote>"
+    )
 
 @dp.message(Command("start"))
 async def start(message: types.Message):
-
-    text = get_new_year_text()
-
-    await message.answer(text, reply_markup=get_update_keyboard())
+    language = get_language(message.from_user)
+    await message.answer(get_new_year_text(language), reply_markup=get_update_keyboard(language))
 
 @dp.message(Command("version"))
 async def version(message: types.Message):
@@ -103,19 +138,21 @@ async def version(message: types.Message):
     if chat_id not in ADMIN_IDS:
         return
     
-    await message.answer(f"🤖 Я работаю на версии <b>{BOT_VERSION}</b>")
+    interface = INTERFACE[get_language(message.from_user)]
+    await message.answer(interface["version"].format(version=BOT_VERSION))
 
 @router.inline_query()
 async def query_handler(inline_query: InlineQuery):
-
+    language = get_language(inline_query.from_user)
+    interface = INTERFACE[language]
     kb = InlineKeyboardBuilder()
     kb.button(text="ㅤ", callback_data="ㅤ")
 
     results = [ 
         InlineQueryResultArticle(
-            id="trea",
-            title="🎄 Cколько осталось до нового года?", 
-            description="Нажми сюда, чтобы узнать",
+            id=f"trea:{language}",
+            title=interface["inline_title"],
+            description=interface["inline_description"],
             input_message_content=InputTextMessageContent(
                 message_text = "⁡",
                 parse_mode="HTML"
@@ -130,29 +167,31 @@ async def query_handler(inline_query: InlineQuery):
 async def inline_resulter(call: ChosenInlineResult, state: FSMContext):
     await state.clear()
 
-    if not call.inline_message_id:
+    if not call.inline_message_id or call.result_id not in {"trea", "trea:ru", "trea:en"}:
         return
-    
-    text = get_new_year_text()
 
-    if call.result_id == "trea":
-        try:
-            await call.bot.edit_message_text(
-                inline_message_id=call.inline_message_id,
-                text=text,
-                parse_mode="HTML",
-                reply_markup=get_update_keyboard()
-            )
-        except Exception as e:
-            print(f"Ошибка редактирования: {e}")
+    language = call.result_id.partition(":")[2] or get_language(call.from_user)
+    try:
+        await call.bot.edit_message_text(
+            inline_message_id=call.inline_message_id,
+            text=get_new_year_text(language),
+            parse_mode="HTML",
+            reply_markup=get_update_keyboard(language)
+        )
+    except Exception as e:
+        print(f"Ошибка редактирования: {e}")
 
 
-@dp.callback_query(F.data == "update_time")
+@dp.callback_query(F.data.in_({"update_time", "update_time:ru", "update_time:en"}))
 async def update_time_callback_handler(callback_query: types.CallbackQuery):
     """
     Обрабатывает нажатие на кнопку "Обновить", обновляя время в сообщении.
     """
-    new_text = get_new_year_text()
+    user_language = get_language(callback_query.from_user)
+    message_language = callback_query.data.partition(":")[2] or user_language
+    interface = INTERFACE[user_language]
+    new_text = get_new_year_text(message_language)
+    keyboard = get_update_keyboard(message_language)
     
     try:
         if callback_query.inline_message_id:
@@ -160,22 +199,22 @@ async def update_time_callback_handler(callback_query: types.CallbackQuery):
             await bot.edit_message_text(
                 inline_message_id=callback_query.inline_message_id,
                 text=new_text,
-                reply_markup=get_update_keyboard()
+                reply_markup=keyboard
             )
         elif callback_query.message:
             # Если это обычное сообщение
             await callback_query.message.edit_text(
                 text=new_text,
-                reply_markup=get_update_keyboard()
+                reply_markup=keyboard
             )
         
         # Отправляем подтверждение, что колбэк обработан
-        await callback_query.answer("Время обновлено!")
+        await callback_query.answer(interface["refreshed"])
 
     except Exception as e:
         # В случае ошибки (например, сообщение слишком старое)
         logging.error(f"Ошибка при обновлении времени: {e}")
-        await callback_query.answer("Не удалось обновить время.", show_alert=True)
+        await callback_query.answer(interface["refresh_failed"], show_alert=True)
 
 async def heartbeat_task(url: str, interval: int = 60):
     """Асинхронная функция для пинга Better Stack"""
